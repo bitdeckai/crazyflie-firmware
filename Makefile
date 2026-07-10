@@ -28,7 +28,7 @@ SRCARCH := stm32f4
 ARCH_CFLAGS += -mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16 -g3
 ARCH_CFLAGS += -fno-math-errno -DARM_MATH_CM4 -D__FPU_PRESENT=1 -mfp16-format=ieee
 ARCH_CFLAGS += -Wno-array-bounds -Wno-stringop-overread
-ARCH_CFLAGS += -Wno-stringop-overflow
+ARCH_CFLAGS += -Wno-stringop-overflow -Wno-error=restrict
 ARCH_CFLAGS += -DSTM32F4XX -DSTM32F40_41xxx -DHSE_VALUE=8000000 -DUSE_STDPERIPH_DRIVER
 
 FREERTOS = $(srctree)/vendor/FreeRTOS
@@ -63,12 +63,15 @@ INCLUDES += -I$(LIB)/STM32F4xx_StdPeriph_Driver/inc
 INCLUDES += -I$(LIB)/vl53l1 -I$(LIB)/vl53l1/core/inc
 INCLUDES += -I$(KBUILD_OUTPUT)/include/generated
 
+INCLUDES += -I$(srctree)/examples/app_matrix_ranger/src/tof_driver
+
 # Here we tell Kbuild where to look for Kbuild files which will tell the
 # buildsystem which sources to build
 objs-y += src
 objs-y += vendor
 
-objs-y += app_api
+# objs-y += app_api
+objs-y += examples/app_matrix_ranger
 objs-y += $(OOT)
 
 MEM_SIZE_FLASH_K = 1008

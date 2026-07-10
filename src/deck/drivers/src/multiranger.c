@@ -41,6 +41,8 @@
 
 #include <stdlib.h>
 
+#define MATRIX_RANGER_ENABLE 1
+
 static bool isInit = false;
 static bool isTested = false;
 static bool isPassed = false;
@@ -52,8 +54,12 @@ static uint16_t filterMask = 1 << VL53L1_RANGESTATUS_RANGE_VALID;
 #define MR_PIN_LEFT PCA95X4_P6
 #define MR_PIN_RIGHT PCA95X4_P2
 
+#if MATRIX_RANGER_ENABLE
+#else
 NO_DMA_CCM_SAFE_ZERO_INIT static VL53L1_Dev_t devFront;
 NO_DMA_CCM_SAFE_ZERO_INIT static VL53L1_Dev_t devBack;
+#endif
+
 NO_DMA_CCM_SAFE_ZERO_INIT static VL53L1_Dev_t devUp;
 NO_DMA_CCM_SAFE_ZERO_INIT static VL53L1_Dev_t devLeft;
 NO_DMA_CCM_SAFE_ZERO_INIT static VL53L1_Dev_t devRight;
@@ -119,10 +125,14 @@ static void mrTask(void *param)
     systemWaitStart();
 
     // Restart all sensors
+#if MATRIX_RANGER_ENABLE
+#else
     status = VL53L1_StopMeasurement(&devFront);
     status = VL53L1_StartMeasurement(&devFront);
     status = VL53L1_StopMeasurement(&devBack);
     status = VL53L1_StartMeasurement(&devBack);
+#endif
+
     status = VL53L1_StopMeasurement(&devUp);
     status = VL53L1_StartMeasurement(&devUp);
     status = VL53L1_StopMeasurement(&devLeft);
@@ -136,8 +146,12 @@ static void mrTask(void *param)
     while (1)
     {
         vTaskDelayUntil(&lastWakeTime, M2T(100));
+        #if MATRIX_RANGER_ENABLE
+        #else
         rangeSet(rangeFront, mrGetMeasurementAndRestart(&devFront) / 1000.0f);
         rangeSet(rangeBack, mrGetMeasurementAndRestart(&devBack) / 1000.0f);
+        #endif
+        
         rangeSet(rangeUp, mrGetMeasurementAndRestart(&devUp) / 1000.0f);
         rangeSet(rangeLeft, mrGetMeasurementAndRestart(&devLeft) / 1000.0f);
         rangeSet(rangeRight, mrGetMeasurementAndRestart(&devRight) / 1000.0f);
@@ -152,7 +166,18 @@ static void mrInit()
     }
 
     pca95x4Init();
+    
+#if MATRIX_RANGER_ENABLE
+    pca95x4ConfigOutput(PCA95X4_DEFAULT_ADDRESS,
+                        ~(MR_PIN_UP |
+                          MR_PIN_RIGHT |
+                          MR_PIN_LEFT));
 
+    pca95x4ClearOutput(PCA95X4_DEFAULT_ADDRESS,
+                       MR_PIN_UP |
+                       MR_PIN_RIGHT |
+                       MR_PIN_LEFT);
+#else
     pca95x4ConfigOutput(PCA95X4_DEFAULT_ADDRESS,
                         ~(MR_PIN_UP |
                           MR_PIN_RIGHT |
@@ -166,6 +191,7 @@ static void mrInit()
                        MR_PIN_LEFT |
                        MR_PIN_FRONT |
                        MR_PIN_BACK);
+#endif
 
     isInit = true;
 
@@ -181,9 +207,12 @@ static bool mrTest()
     }
 
     isPassed = isInit;
-
+#if MATRIX_RANGER_ENABLE
+#else
     isPassed &= mrInitSensor(&devFront, MR_PIN_FRONT, "front");
     isPassed &= mrInitSensor(&devBack, MR_PIN_BACK, "back");
+#endif
+    
     isPassed &= mrInitSensor(&devUp, MR_PIN_UP, "up");
     isPassed &= mrInitSensor(&devLeft, MR_PIN_LEFT, "left");
     isPassed &= mrInitSensor(&devRight, MR_PIN_RIGHT, "right");
