@@ -79,7 +79,10 @@ INCLUDES += -I$(KBUILD_OUTPUT)/include/generated
 objs-y += src
 objs-y += vendor
 
-objs-y += app_api
+# objs-y += app_api
+ifeq ($(OOT),)
+objs-y += examples/app_uart
+endif
 objs-y += $(OOT)
 
 MEM_SIZE_FLASH_K = 1008
