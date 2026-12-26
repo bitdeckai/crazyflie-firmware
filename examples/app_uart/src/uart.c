@@ -37,6 +37,7 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
+#include "stm32fxxx.h"
 
 #define DEBUG_MODULE "UART-APP"
 #include "debug.h"
@@ -45,6 +46,7 @@
 #include "crc32.h"
 #include "crtp.h"
 #include "radiolink.h"
+#include "configblock.h"
 #include "deck.h"
 
 static const struct {
@@ -64,7 +66,7 @@ static const struct {
 enum { FLOAT_COUNT = 20, SUPERVISOR = FLOAT_COUNT, BATTERY, RSSI, POWER_STATE, FIELD_COUNT };
 _Static_assert(sizeof(fields) / sizeof(fields[0]) == FIELD_COUNT, "Telemetry field count");
 
-enum { VERSION = 2, TELEMETRY = 1, GOTO_TARGET = 2, GOTO_ACK = 0x82 };
+enum { VERSION = 2, TELEMETRY = 1, GOTO_TARGET = 2, RADIO_INFO = 3, RADIO_COMMAND = 4, GOTO_ACK = 0x82 };
 
 typedef struct {
   uint8_t sync[2], version, type;
@@ -94,6 +96,7 @@ static void sendFrame(uint8_t type, const void *payload, uint16_t length, uint32
 {
   static Header header = {.sync = {0xAA, 0x55}, .version = VERSION};
   static uint8_t buffer[sizeof(Header) + sizeof(Telemetry) + sizeof(uint32_t)];
+  _Static_assert(sizeof(buffer) <= UART2_DMA_BUFFER_SIZE, "UART frame exceeds DMA buffer");
   if (length > sizeof(Telemetry)) {
     DEBUG_PRINT("UART payload too long\n");
     return;
@@ -107,23 +110,40 @@ static void sendFrame(uint8_t type, const void *payload, uint16_t length, uint32
   const size_t size = sizeof(header) + length;
   const uint32_t crc = crc32CalculateBuffer(buffer, size);
   memcpy(buffer + size, &crc, sizeof(crc));
-  uart2SendData(size + sizeof(crc), buffer);
+  uart2SendDataDmaBlocking(size + sizeof(crc), buffer);
 }
 
-static void forwardGoto(void)
+static void sendRadioInfo(uint32_t now)
+{
+  uint64_t address = configblockGetRadioAddress();
+  uint8_t info[7];
+  for (int i = 4; i >= 0; --i) {
+    info[i] = address & 0xff;
+    address >>= 8;
+  }
+  info[5] = configblockGetRadioChannel();
+  info[6] = configblockGetRadioSpeed();
+  sendFrame(RADIO_INFO, info, sizeof(info), now);
+}
+
+static bool forwardCommand(void)
 {
   uint8_t data[APPCHANNEL_MTU];
   if (appchannelHasOverflowOccurred()) {
     DEBUG_PRINT("App channel overflow\n");
   }
   size_t size = appchannelReceiveDataPacket(data, sizeof(data), 0);
-  if (size == 0) {
-    return;
+  if (size == 0 || (size == APPCHANNEL_MTU && data[0] == 'R' && data[1] == 'S')) {
+    return false;
+  }
+  if (size == APPCHANNEL_MTU && data[0] == 'R' && data[1] == 'D') {
+    sendFrame(RADIO_COMMAND, data, size, T2M(xTaskGetTickCount()));
+    return true;
   }
   if (size != 4 + sizeof(GotoTarget) || data[0] != 0xAA || data[1] != 0x55 ||
       data[2] != VERSION || data[3] != GOTO_TARGET) {
     DEBUG_PRINT("Unexpected app packet\n");
-    return;
+    return false;
   }
   GotoTarget cmd;
   memcpy(&cmd, data + 4, sizeof(cmd));
@@ -131,7 +151,7 @@ static void forwardGoto(void)
       !isfinite(cmd.x) || !isfinite(cmd.y) || !isfinite(cmd.z) ||
       !isfinite(cmd.yawRad) || !isfinite(cmd.durationSec) || cmd.durationSec <= 0) {
     DEBUG_PRINT("Invalid GOTO packet\n");
-    return;
+    return false;
   }
   sendFrame(GOTO_TARGET, &cmd, sizeof(cmd), T2M(xTaskGetTickCount()));
 
@@ -140,6 +160,7 @@ static void forwardGoto(void)
   if (appchannelSendDataPacket(data, size) != pdTRUE) {
     DEBUG_PRINT("GOTO acknowledgement queue full\n");
   }
+  return false;
 }
 
 void appMain(void)
@@ -167,7 +188,10 @@ void appMain(void)
   }
 
   uart2Init(115200);
+  // The shared driver initializes full duplex; this app only drives TX2.
+  UART2_TYPE->CR1 &= ~(USART_CR1_RXNEIE | USART_CR1_RE);
   TickType_t wake = xTaskGetTickCount();
+  unsigned cycle = 0;
   while (true) {
     vTaskDelayUntil(&wake, F2T(50));
     const uint32_t timestampMs = T2M(xTaskGetTickCount());
@@ -180,6 +204,12 @@ void appMain(void)
     frame.powerState = logGetInt(ids[POWER_STATE]);
     frame.radioActive = radiolinkGetLink()->isConnected();
     sendFrame(TELEMETRY, &frame, sizeof(frame), timestampMs);
-    forwardGoto();
+    if (cycle++ % 25 == 0) {
+      sendRadioInfo(timestampMs);
+    }
+    // Allow a heartbeat plus a jog command, bounded to two frames per cycle.
+    if (forwardCommand()) {
+      forwardCommand();
+    }
   }
 }
